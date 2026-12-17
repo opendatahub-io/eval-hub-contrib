@@ -14,6 +14,7 @@ two drift apart.
 | File | Written by | What it is |
 |---|---|---|
 | `requirements.txt` | a human | the declaration: direct pins and why they are there |
+| `requirements-overrides.txt` | a human | optional: pins a normal resolve cannot express (see below) |
 | `aipcc.yaml` | a human | the adapter's AIPCC identity: channel, Python, architectures, base image |
 | `requirements.lock` | `make deps` | PyPI resolution — community image and tests |
 | `requirements.aipcc.lock` | `make deps` | channel resolution, hashes across every architecture — RHOAI image and Hermeto prefetch |
@@ -21,8 +22,24 @@ two drift apart.
 An adapter is **converted** once it has `aipcc.yaml`; that file is the opt-in
 marker, so converting one adapter never rewrites another's files. Naming an
 adapter that was never converted on the command line is refused rather than
-generated: its hand-maintained lock (which may use overrides the declaration does
-not carry) is not something this generator can reproduce.
+generated: its hand-maintained lock is not something this generator can
+reproduce.
+
+### `requirements-overrides.txt`
+
+A pin a dependency's own metadata forbids — lighteval 0.13.0 declares
+`nltk==3.9.1`, whose resolution has 42 advisories, and no declaration can raise
+it without a conflict — goes in `requirements-overrides.txt` instead. The
+generator passes the file to uv as `--override` for **both** flavours, so the
+raise applies to the channel lock exactly as it does to the PyPI one; the
+lock's banner names it, and its pins are folded into the declaration digest, so
+editing it invalidates a lock the way editing `requirements.txt` does. The file
+is opt-in like the manifest: an adapter without it resolves as before.
+
+The override must not name a dependency the declaration pins directly — such a
+pin belongs in `requirements.txt`, where a reader expects to find it and where
+the drift check looks for it; the generator rejects the configuration in both
+`lock` and `verify` instead of writing a lock its own verification reports.
 
 An adapter whose pin the channel does not publish yet is converted **as far as the
 channel allows**: `aipcc.yaml` carries `blocked_by: <name>==<version>`, the PyPI
@@ -41,6 +58,20 @@ make deps ADAPTERS=clear       # regenerate one adapter
 make deps-verify               # fail if a committed lock is not what the generator writes
 make deps-report               # print the PyPI/channel diff for the converted adapters
 ```
+
+The `update-deps-locks` workflow runs `make deps` for every converted adapter
+weekly (and on maintainer dispatch) and opens a pull request with whatever
+moved, carrying the `make deps-report` diff in its body. A failure fails the
+run rather than producing a partial PR. It proposes; it never merges: moving a
+version stays an explicit, reviewed decision.
+
+The proposal PR is opened with the workflow's token, which GitHub's recursion
+guard keeps from triggering pull_request workflows, so the run dispatches
+`verify-deps.yml` and each changed adapter's test workflow against the branch
+itself (`workflow_dispatch` is exempt from the guard) and links those runs in
+the PR body. That is how a lock refresh gets the same gates any other PR gets;
+if the repository ever provides a GitHub App or PAT token for it, the dispatch
+step can be dropped in favour of the PR triggering the gates directly.
 
 `make deps-verify` regenerates into a temporary directory and compares bytes. It
 fails on a declaration changed without regenerating, on a lock whose bytes differ
@@ -173,7 +204,9 @@ pending until the product pipeline runs it.
 ## Converting another adapter
 
 1. Add `adapters/<name>/aipcc.yaml` with the channel, Python version, platforms
-   and base image (`adapters/clear/aipcc.yaml` is the template).
+   and base image (`adapters/clear/aipcc.yaml` is the template). An adapter whose
+   pins a normal resolve cannot express also carries
+   `adapters/<name>/requirements-overrides.txt` (see the section above).
 2. Switch the `Containerfile` to install from `$(REQUIREMENTS)` instead of
    `requirements.txt`, with `ARG BASE_IMAGE` / `ARG REQUIREMENTS` and the
    build-toolchain switch if the PyPI resolution needs one. Name the AIPCC base
